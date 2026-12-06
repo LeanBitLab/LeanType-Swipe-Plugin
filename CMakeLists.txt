@@ -1,0 +1,13 @@
+# Builds only upstream's engine and swipe benchmark (unchanged sources), without its desktop keyboard front ends.
+cmake_minimum_required(VERSION 3.29)
+project(leantype_swipe LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(UPSTREAM ${CMAKE_SOURCE_DIR}/upstream/openswipe)
+set(SWIPEKB_QML_DIR ${CMAKE_BINARY_DIR}/lib)
+set(SWIPEKB_ASSETS ${UPSTREAM}/assets)
+find_package(GTest REQUIRED)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core)
+add_subdirectory(${UPSTREAM}/engine engine EXCLUDE_FROM_ALL)
+add_executable(swipenet-bench ${UPSTREAM}/tools/swipekb-swipenet-bench.cpp)
+target_link_libraries(swipenet-bench PRIVATE swipekb_engine Qt6::Core)

@@ -1,0 +1,13 @@
+upstream/
+models/
+bench-data/
+build/
+__pycache__/
+
+# signing and local files
+*.jks
+*.keystore
+keystore.properties
+local.properties
+.cxx/
+.gradle/

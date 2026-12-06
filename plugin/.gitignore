@@ -1,0 +1,16 @@
+*.apk
+*.aab
+build/
+.gradle/
+.kotlin/
+local.properties
+.idea/
+*.iml
+.cxx/
+.externalNativeBuild/
+# signing
+*.jks
+*.keystore
+keystore.properties
+# the model is fetched by fetch-model.sh, not stored in git
+app/src/main/assets/swipe-model.bin
