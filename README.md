@@ -35,3 +35,16 @@ derived files are included.
 
 MIT, see `LICENSE`. The engine is [OpenSwipe](https://github.com/itsdestin/openswipe) by Destin Moss (MIT), modified
 here; the model was trained on FUTO's swipe data (MIT). Details in `plugin/app/src/main/cpp/engine/README.md`.
+
+## Support the development
+
+If you find this project helpful, consider supporting the continuous development of the LeanType ecosystem:
+
+<div align="left">
+  <a href="https://github.com/sponsors/LeanBitLab" target="_blank">
+    <img src="https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?style=for-the-badge&logo=githubsponsors&logoColor=white" alt="GitHub Sponsors" />
+  </a>
+  <a href="https://opencollective.com/leanbitlab-org" target="_blank">
+    <img src="https://img.shields.io/badge/Donate-Open%20Collective-7B93FE?style=for-the-badge&logo=opencollective&logoColor=white" alt="Open Collective" />
+  </a>
+</div>
