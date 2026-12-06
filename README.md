@@ -5,6 +5,8 @@ grow. The plugin holds the native engine (arm64) and its 2 MB model. LeanType lo
 
 ## Install
 
+Requires LeanType 4.4.2 or newer (arm64 phones). Older versions cannot load the plugin.
+
 Download `swipe_plugin-arm64-v8a.apk` from the latest release, then in LeanType open Settings > Gesture typing >
 Open-source swipe typing and load it (or tap Download there). The keyboard only accepts a plugin signed with this
 project's release key.
