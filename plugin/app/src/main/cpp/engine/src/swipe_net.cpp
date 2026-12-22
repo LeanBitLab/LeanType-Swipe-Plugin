@@ -10,6 +10,13 @@
 #include <fstream>
 #include <iterator>
 
+#if defined(__aarch64__) && defined(__ANDROID__)
+#include <sys/auxv.h>
+#include <sys/system_properties.h>
+#include "swipekb/swipe_fp16.hpp"
+#define SWIPE_FP16 1
+#endif
+
 namespace swipekb {
 
 namespace {
@@ -69,7 +76,7 @@ inline float fastExp(float x) {
 }
 // out[o] += sum_i x[i] * W[i * nOut + o]. WHY four rows at a time: the weight rows stream from cache once, but the
 // output vector would otherwise be loaded and stored once per row; blocking quarters that traffic.
-inline void gemvAccum(float *__restrict out, int nOut, const float *__restrict x, int nIn, const float *__restrict W) {
+inline void gemvAccumFloat(float *__restrict out, int nOut, const float *__restrict x, int nIn, const float *__restrict W) {
     int i = 0;
     for (; i + 4 <= nIn; i += 4) {
         const float x0 = x[i], x1 = x[i + 1], x2 = x[i + 2], x3 = x[i + 3];
@@ -83,9 +90,46 @@ inline void gemvAccum(float *__restrict out, int nOut, const float *__restrict x
     }
 }
 
+#ifdef SWIPE_FP16
+bool cpuHasFp16() {
+    static const bool has = [] {
+        constexpr unsigned long kFphp = 1ul << 9, kAsimdhp = 1ul << 10;   // HWCAP_FPHP, HWCAP_ASIMDHP
+        if ((getauxval(AT_HWCAP) & (kFphp | kAsimdhp)) != (kFphp | kAsimdhp)) return false;
+        // The Exynos 9810 reports it although only its little cores have it: the big ones would crash.
+        char arch[PROP_VALUE_MAX] = "";
+        __system_property_get("ro.arch", arch);
+        return std::strncmp(arch, "exynos9810", 10) != 0;
+    }();
+    return has;
+}
+#endif
+
 inline float sigmoid(float x) { return 1.f / (1.f + fastExp(-x)); }
 inline float fastTanh(float x) { return 1.f - 2.f / (fastExp(2.f * x) + 1.f); }
 
+}
+
+SwipeNet::Matrix SwipeNet::matrix(std::vector<float> w, int nOut) {
+#ifdef SWIPE_FP16
+    if (cpuHasFp16() && nOut % 8 == 0 && nOut <= kMaxHalfOut) {
+        Matrix m;
+        m.half.resize(w.size());
+        toHalf(w.data(), m.half.data(), w.size());
+        return m;
+    }
+#endif
+    (void)nOut;
+    return {std::move(w), {}};
+}
+
+#if defined(__GNUC__) && defined(__x86_64__)
+__attribute__((target_clones("avx2,fma", "default")))
+#endif
+void SwipeNet::gemvAccum(float *out, int nOut, const float *x, int nIn, const Matrix &w, size_t offset) {
+#ifdef SWIPE_FP16
+    if (!w.half.empty()) return gemvAccumHalf(out, nOut, x, nIn, w.half.data() + offset);
+#endif
+    gemvAccumFloat(out, nOut, x, nIn, w.f.data() + offset);
 }
 
 bool SwipeNet::load(const std::string &path) {
@@ -117,9 +161,10 @@ bool SwipeNet::loadBytes(const std::vector<uint8_t> &bytes) {
         auto raw = r.tensor(size_t(c.cout) * c.cin * kernel);
         c.b = r.tensor(c.cout);
         if (!r.ok) return false;
-        c.w.resize(raw.size());
+        std::vector<float> w(raw.size());
         for (int co = 0; co < c.cout; ++co) for (int ci = 0; ci < c.cin; ++ci) for (uint32_t k = 0; k < kernel; ++k)
-            c.w[(size_t(k) * c.cin + ci) * c.cout + co] = raw[(size_t(co) * c.cin + ci) * kernel + k];
+            w[(size_t(k) * c.cin + ci) * c.cout + co] = raw[(size_t(co) * c.cin + ci) * kernel + k];
+        c.w = matrix(std::move(w), c.cout);
         params += raw.size() + c.b.size();
         convs.push_back(std::move(c));
         cin = chans[i];
@@ -133,7 +178,7 @@ bool SwipeNet::loadBytes(const std::vector<uint8_t> &bytes) {
             auto wih = r.tensor(3 * H * in), whh = r.tensor(3 * H * H);
             dir.bih = r.tensor(3 * H); dir.bhh = r.tensor(3 * H);
             if (!r.ok) return false;
-            dir.wih = transpose(wih, 3 * H, in); dir.whh = transpose(whh, 3 * H, H);
+            dir.wih = matrix(transpose(wih, 3 * H, in), int(3 * H)); dir.whh = matrix(transpose(whh, 3 * H, H), int(3 * H));
             params += wih.size() + whh.size() + dir.bih.size() + dir.bhh.size();
             dirs.push_back(std::move(dir));
         }
@@ -146,7 +191,7 @@ bool SwipeNet::loadBytes(const std::vector<uint8_t> &bytes) {
     if (!r.ok || r.pos != bytes.size()) return false;
     params += A.size() + Ab.size() + B.size() + Bb.size() + w.size() + wb.size() + bw.size() + bb.size();
     convs_ = std::move(convs); dirs_ = std::move(dirs);
-    A_ = transpose(A, pointer, 2 * H); Ab_ = std::move(Ab); B_ = transpose(B, pointer, kKeyFeatures); Bb_ = std::move(Bb);
+    A_ = matrix(transpose(A, pointer, 2 * H), int(pointer)); Ab_ = std::move(Ab); B_ = transpose(B, pointer, kKeyFeatures); Bb_ = std::move(Bb);
     w_ = std::move(w); wb_ = std::move(wb); blankW_ = std::move(bw); blankB_ = std::move(bb);
     kernel_ = int(kernel); hidden_ = int(hidden); layers_ = int(layers); pointer_ = int(pointer);
     params_ = params; steps_ = int(steps);
@@ -221,7 +266,7 @@ bool SwipeNet::forward(const SwipeInput &in, std::vector<float> &logProbs) const
             for (int k = 0; k < kernel_; ++k) {
                 const int tt = t + k - pad;
                 if (tt < 0 || tt >= T) continue;
-                gemvAccum(o, c.cout, &cur[size_t(tt) * c.cin], c.cin, &c.w[size_t(k) * c.cin * c.cout]);
+                gemvAccum(o, c.cout, &cur[size_t(tt) * c.cin], c.cin, c.w, size_t(k) * c.cin * c.cout);
             }
             for (int co = 0; co < c.cout; ++co) o[co] = std::max(0.f, o[co]);
         }
@@ -236,13 +281,13 @@ bool SwipeNet::forward(const SwipeInput &in, std::vector<float> &logProbs) const
             for (int t = 0; t < T; ++t) {   // input projection for every step at once
                 float *g = &gi[size_t(t) * 3 * H];
                 std::memcpy(g, dir.bih.data(), sizeof(float) * 3 * H);
-                gemvAccum(g, 3 * H, &cur[size_t(t) * ch], ch, dir.wih.data());
+                gemvAccum(g, 3 * H, &cur[size_t(t) * ch], ch, dir.wih);
             }
             std::fill(h.begin(), h.end(), 0.f);
             for (int s = 0; s < T; ++s) {
                 const int t = d == 0 ? s : T - 1 - s;
                 std::memcpy(gh.data(), dir.bhh.data(), sizeof(float) * 3 * H);
-                gemvAccum(gh.data(), 3 * H, h.data(), H, dir.whh.data());
+                gemvAccum(gh.data(), 3 * H, h.data(), H, dir.whh);
                 const float *g = &gi[size_t(t) * 3 * H];
                 float *dst = &out[size_t(t) * 2 * H + size_t(d) * H];
                 for (int j = 0; j < H; ++j) {
@@ -262,7 +307,7 @@ bool SwipeNet::forward(const SwipeInput &in, std::vector<float> &logProbs) const
     for (int t = 0; t < T; ++t) {
         const float *z = &cur[size_t(t) * 2 * H];
         std::memcpy(a.data(), Ab_.data(), sizeof(float) * P);
-        gemvAccum(a.data(), P, z, 2 * H, A_.data());
+        gemvAccum(a.data(), P, z, 2 * H, A_);
         float *row = &logProbs[size_t(t) * (K + 1)];
         float bl = blankB_[0];
         for (int i = 0; i < 2 * H; ++i) bl += z[i] * blankW_[i];

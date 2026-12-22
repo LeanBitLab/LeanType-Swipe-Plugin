@@ -4,13 +4,17 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 NDK=${NDK:-$HOME/Android/Sdk/ndk/28.0.13004108}
-U=upstream/openswipe/engine
+U=${ENGINE:-upstream/openswipe/engine}   # ENGINE=plugin/app/src/main/cpp/engine times the plugin's copy
 D=/data/local/tmp/ltswipe
 mkdir -p build/phone
 SRC=("$U"/src/swipe_{layout,net,beam,geo,engine}.cpp harness/phone_bench.cpp)
+CXX="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++"
 for t in aarch64-linux-android23 armv7a-linux-androideabi23; do
-    "$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/clang++" --target=$t -std=c++20 -O3 -static-libstdc++ \
-        -Wl,-z,max-page-size=16384 -I $U/include "${SRC[@]}" -o build/phone/bench-${t%%-*}
+    F=()
+    [[ $t == aarch64* && -f $U/src/swipe_fp16.cpp ]] && F=(build/phone/fp16.o) &&
+        "$CXX" --target=$t -march=armv8.2-a+fp16 -std=c++20 -O3 -I $U/include -c $U/src/swipe_fp16.cpp -o ${F[0]}
+    "$CXX" --target=$t -std=c++20 -O3 -static-libstdc++ \
+        -Wl,-z,max-page-size=16384 -I $U/include "${SRC[@]}" ${F[@]+"${F[@]}"} -o build/phone/bench-${t%%-*}
 done
 head -1000 bench-data/eval/heliboard-en.tsv > build/phone/swipes.tsv
 adb shell mkdir -p $D

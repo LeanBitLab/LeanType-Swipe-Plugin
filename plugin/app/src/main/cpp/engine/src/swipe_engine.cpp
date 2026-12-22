@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 namespace swipekb {
 
@@ -40,13 +41,19 @@ size_t SwipeEngine::loadWords(const std::string &tsv) {
     return n;
 }
 
-size_t SwipeEngine::setWords(const std::vector<std::pair<std::string, int>> &words) {
+size_t SwipeEngine::setWords(const std::string &lines) {
     if (!d_) d_ = std::make_shared<Data>();
     d_->lex = SwipeLexicon();
-    for (const auto &[w, f] : words) d_->lex.add(w, f, d_->layout);
+    size_t n = 0;
+    for (size_t start = 0, end; (end = lines.find('\n', start)) != std::string::npos; start = end + 1) {
+        const size_t tab = lines.find('\t', start);
+        if (tab == std::string::npos || tab > end) continue;
+        d_->lex.add(std::string_view(lines).substr(start, tab - start), std::atoi(lines.c_str() + tab + 1), d_->layout);
+        ++n;
+    }
     d_->lex.finish();
     rebuild();
-    return words.size();
+    return n;
 }
 
 bool SwipeEngine::loadModel(const std::string &path) {

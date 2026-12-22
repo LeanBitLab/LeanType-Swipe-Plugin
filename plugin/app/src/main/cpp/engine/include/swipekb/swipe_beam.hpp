@@ -13,6 +13,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -30,19 +31,22 @@ public:
     size_t loadTsv(const std::string &path, const SwipeLayout &layout);
     void finish();
 
-    size_t wordCount() const { return words_.size(); }
-    const std::string &text(uint32_t w) const { return words_[w].text; }
+    size_t wordCount() const { return words_.empty() ? 0 : words_.size() - 1; }
+    std::string text(uint32_t w) const { return texts_.substr(words_[w].text, words_[w + 1].text - words_[w].text); }
     int freq(uint32_t w) const { return words_[w].freq; }
-    const std::vector<uint8_t> &keys(uint32_t w) const { return words_[w].keys; }
-    size_t nodeCount() const { return nodes_.size(); }
+    std::span<const uint8_t> keys(uint32_t w) const { return {keys_.data() + words_[w].keys, keys_.data() + words_[w + 1].keys}; }
+    size_t nodeCount() const { return nodes_.empty() ? 0 : nodes_.size() - 1; }
 
     struct Node {
-        int32_t firstChild = -1, nextSibling = -1;
-        uint32_t wordBegin = 0, wordEnd = 0;   // words ending exactly here (best frequency first)
-        uint8_t key = 0;                       // key that leads into this node
-        uint8_t bestFreq = 0;                  // best frequency of any word at or below this node
+        int32_t nextSibling = -1;
+        uint32_t wordBegin = 0;    // words ending exactly here: up to the next node's wordBegin (best frequency first)
+        uint8_t key = 0;           // key that leads into this node
+        uint8_t bestFreq = 0;      // best frequency of any word at or below this node
+        bool hasChild = false;     // the first child is the next node: nodes are stored in depth-first order
     };
     const Node &node(int32_t i) const { return nodes_[i]; }
+    int32_t firstChild(int32_t i) const { return nodes_[i].hasChild ? i + 1 : -1; }
+    uint32_t wordEnd(int32_t i) const { return nodes_[i + 1].wordBegin; }
     // Words in trie order, so a node's words are the contiguous range [wordBegin, wordEnd).
     uint32_t wordAt(uint32_t slot) const { return slot; }
     // Node reached by a key sequence, or -1.
@@ -53,11 +57,16 @@ public:
 
 private:
     bool flatFreq_ = false;
-    struct Word { std::string text; std::vector<uint8_t> keys; int freq; };
+    // Large word lists have over a million words, so a word is offsets into shared buffers and has no heap blocks of
+    // its own. Both lists end with one extra entry that marks the end of the last word or node.
+    struct Word { uint32_t text, keys; uint8_t freq; };
     std::vector<Word> words_;
+    std::string texts_;
+    std::vector<uint8_t> keys_;
     std::vector<Node> nodes_;
-    struct Pending { std::string lower; std::vector<uint8_t> keys; std::string text; int freq; };
+    struct Pending { uint32_t keys, lower, text, end; uint8_t freq; };   // offsets of the three parts in pendingText_
     std::vector<Pending> pending_;
+    std::string pendingText_;
 };
 
 struct BeamParams {
@@ -74,7 +83,7 @@ struct SwipeCandidate {
     float ctc = 0;     // log-probability of the key sequence alone
 };
 
-// Thread-confined: owns reusable scratch arrays sized to the lexicon.
+// Thread-confined: owns reusable scratch arrays.
 class SwipeBeamSearch {
 public:
     explicit SwipeBeamSearch(const SwipeLexicon &lex) : lex_(lex) {}
@@ -87,9 +96,9 @@ public:
 
 private:
     const SwipeLexicon &lex_;
-    std::vector<uint32_t> stamp_;
-    std::vector<int32_t> slot_;
-    std::vector<uint32_t> bonusStamp_;
+    std::vector<uint32_t> stamp_;        // hash table of the prefixes reached in the current step: node -> index
+    std::vector<uint32_t> slot_;
+    std::vector<uint32_t> bonusStamp_;   // per node, empty until a decode has hints
     std::vector<float> bonus_;
     uint32_t generation_ = 0;
 };

@@ -15,11 +15,15 @@ namespace {
 
 struct Pt { float x, y; };
 
+// WHY not std::hypot: it is a library call that guards against overflow, which key-width units never reach, and the DTW
+// makes one per cell.
+inline float dist(float dx, float dy) { return std::sqrt(dx * dx + dy * dy); }
+
 // Equal arc-length resample of a polyline into n points; `length` receives its total length.
 void resample(const std::vector<Pt> &in, int n, std::vector<Pt> &out, float &length) {
     out.resize(n);
     std::vector<float> cum(in.size(), 0.f);
-    for (size_t i = 1; i < in.size(); ++i) cum[i] = cum[i - 1] + std::hypot(in[i].x - in[i - 1].x, in[i].y - in[i - 1].y);
+    for (size_t i = 1; i < in.size(); ++i) cum[i] = cum[i - 1] + dist(in[i].x - in[i - 1].x, in[i].y - in[i - 1].y);
     length = cum.back();
     if (length < 1e-6f) { std::fill(out.begin(), out.end(), in[0]); return; }
     size_t seg = 1;
@@ -44,7 +48,7 @@ float dtw(const Pt *u, const Pt *t, int n, int band, float radius, float abandon
         const int lo = std::max(0, int(std::floor(ctr - band))), hi = std::min(n - 1, int(std::ceil(ctr + band)));
         float rowMin = kInf;
         for (int j = lo; j <= hi; ++j) {
-            const float d = std::max(0.f, std::hypot(u[i].x - t[j].x, u[i].y - t[j].y) - radius);
+            const float d = std::max(0.f, dist(u[i].x - t[j].x, u[i].y - t[j].y) - radius);
             float best;
             if (i == 0 && j == 0) best = 0.f;
             else {
@@ -69,7 +73,7 @@ GeoDecoder::GeoDecoder(const SwipeLexicon &lex, const SwipeLayout &layout) : lex
     const size_t K = layout.size();
     bucket_.assign(K * K, {});
     for (uint32_t w = 0; w < lex.wordCount(); ++w) {
-        const auto &k = lex.keys(w);
+        const auto k = lex.keys(w);
         if (!k.empty() && k.front() < K && k.back() < K) bucket_[size_t(k.front()) * K + k.back()].push_back(w);
     }
 }
@@ -85,7 +89,7 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
     std::vector<Pt> pts;
     for (const auto &q : trace) {
         const Pt c{q.x * u, q.y * u * aspect};
-        if (pts.empty() || std::hypot(c.x - pts.back().x, c.y - pts.back().y) > 1e-4f) pts.push_back(c);
+        if (pts.empty() || dist(c.x - pts.back().x, c.y - pts.back().y) > 1e-4f) pts.push_back(c);
     }
     std::vector<Pt> U;
     float L = 0;
@@ -96,7 +100,7 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
         std::iota(idx.begin(), idx.end(), 0);
         const size_t m = std::min<size_t>(size_t(p.endKeys), K);
         std::partial_sort(idx.begin(), idx.begin() + m, idx.end(), [&](int a, int b) {
-            return std::hypot(keyC[a].x - q.x, keyC[a].y - q.y) < std::hypot(keyC[b].x - q.x, keyC[b].y - q.y); });
+            return dist(keyC[a].x - q.x, keyC[a].y - q.y) < dist(keyC[b].x - q.x, keyC[b].y - q.y); });
         idx.resize(m);
         return idx;
     };
@@ -105,19 +109,21 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
     std::vector<float> miss(K);
     for (size_t k = 0; k < K; ++k) {
         float best = 1e30f;
-        for (const auto &q : U) best = std::min(best, std::hypot(q.x - keyC[k].x, q.y - keyC[k].y));
+        for (const auto &q : U) best = std::min(best, dist(q.x - keyC[k].x, q.y - keyC[k].y));
         miss[k] = std::max(0.f, best - p.coverRadius);
     }
+    std::vector<float> keyDist(K * K);
+    for (size_t a = 0; a < K; ++a) for (size_t b = 0; b < K; ++b) keyDist[a * K + b] = dist(keyC[a].x - keyC[b].x, keyC[a].y - keyC[b].y);
     struct Cand { float cheap; uint32_t word; };
     std::vector<Cand> cands;
     const float freqWeight = lex_.flatFreq() ? 0.f : p.freqWeight;   // fake frequencies would rank junk words first
     for (int a : firstKeys) for (int b : lastKeys) for (uint32_t w : bucket_[size_t(a) * K + b]) {
-        const auto &k = lex_.keys(w);
+        const auto k = lex_.keys(w);
         float len = 0, cov = 0, worstMiss = 0;
         for (size_t i = 0; i < k.size(); ++i) {
             cov += miss[k[i]];
             worstMiss = std::max(worstMiss, miss[k[i]]);
-            if (i) len += std::hypot(keyC[k[i]].x - keyC[k[i - 1]].x, keyC[k[i]].y - keyC[k[i - 1]].y);
+            if (i) len += keyDist[size_t(k[i - 1]) * K + k[i]];
         }
         if (worstMiss > p.maxMiss) continue;   // a letter the finger never came near
         if (L > 1.f && !(len > p.lenLo * L - 1.f && len < p.lenHi * L + 1.5f)) continue;
@@ -144,12 +150,12 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
     for (const auto &c : cands) {
         float worst = best.size() >= size_t(topN) ? best.back().first : 1e30f;
         if (c.cheap >= worst) break;
-        const auto &k = lex_.keys(c.word);
+        const auto k = lex_.keys(c.word);
         const float limit = worst >= 1e29f ? 1e30f : (worst - c.cheap) * norm;
         // Both ends of the template are the first and last key, and the DTW pays for both ends: exact, skips the rest.
         if (limit < 1e29f) {
-            const float e0 = std::max(0.f, std::hypot(U.front().x - keyC[k.front()].x, U.front().y - keyC[k.front()].y) - p.radius);
-            const float e1 = std::max(0.f, std::hypot(U.back().x - keyC[k.back()].x, U.back().y - keyC[k.back()].y) - p.radius);
+            const float e0 = std::max(0.f, dist(U.front().x - keyC[k.front()].x, U.front().y - keyC[k.front()].y) - p.radius);
+            const float e1 = std::max(0.f, dist(U.back().x - keyC[k.back()].x, U.back().y - keyC[k.back()].y) - p.radius);
             if (e0 + e1 >= limit) continue;
         }
         poly.clear();
@@ -161,7 +167,7 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
             for (int j = 0; j < p.steps && lb < limit; ++j) {
                 const float dx = std::max({boxLo[j].x - T[j].x, 0.f, T[j].x - boxHi[j].x});
                 const float dy = std::max({boxLo[j].y - T[j].y, 0.f, T[j].y - boxHi[j].y});
-                lb += std::max(0.f, std::hypot(dx, dy) - p.radius);
+                lb += std::max(0.f, dist(dx, dy) - p.radius);
             }
             if (lb >= limit) continue;
         }
@@ -188,7 +194,7 @@ GeoPrepared GeoDecoder::prepare(const std::vector<SwipePoint> &trace, float aspe
     std::vector<Pt> pts;
     for (const auto &q : trace) {
         const Pt c{q.x * u, q.y * u * aspect};
-        if (pts.empty() || std::hypot(c.x - pts.back().x, c.y - pts.back().y) > 1e-4f) pts.push_back(c);
+        if (pts.empty() || dist(c.x - pts.back().x, c.y - pts.back().y) > 1e-4f) pts.push_back(c);
     }
     std::vector<Pt> U;
     resample(pts, p.steps, U, out.length);
@@ -198,7 +204,7 @@ GeoPrepared GeoDecoder::prepare(const std::vector<SwipePoint> &trace, float aspe
     for (size_t k = 0; k < K; ++k) {
         const Pt c{layout_.keys()[k].cx * u, layout_.keys()[k].cy * u * aspect};
         float best = 1e30f;
-        for (const auto &q : U) best = std::min(best, std::hypot(q.x - c.x, q.y - c.y));
+        for (const auto &q : U) best = std::min(best, dist(q.x - c.x, q.y - c.y));
         out.miss[k] = std::max(0.f, best - p.coverRadius);
     }
     out.valid = true;
@@ -208,7 +214,7 @@ GeoPrepared GeoDecoder::prepare(const std::vector<SwipePoint> &trace, float aspe
 float GeoDecoder::cost(const GeoPrepared &swipe, uint32_t word, float aspect, const GeoParams &p) const {
     if (!swipe.valid || word >= lex_.wordCount()) return 1e9f;
     const float u = layout_.unit();
-    const auto &k = lex_.keys(word);
+    const auto k = lex_.keys(word);
     std::vector<Pt> poly, T, U(swipe.path.size());
     float cov = 0, tl;
     for (uint8_t kk : k) {
