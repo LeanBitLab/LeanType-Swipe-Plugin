@@ -53,13 +53,18 @@ public:
     bool forward(const SwipeInput &in, std::vector<float> &logProbs) const;
 
 private:
-    struct Conv { int cin, cout; std::vector<float> w /* [k][cin][cout] */, b; };
-    struct Dir { std::vector<float> wih /* [in][3H] */, whh /* [H][3H] */, bih, bhh; };
+    // A weight matrix, held in half precision only when the CPU can calculate with it, else in float only.
+    struct Matrix { std::vector<float> f; std::vector<uint16_t> half; };
+    static Matrix matrix(std::vector<float> w, int nOut);
+    static void gemvAccum(float *out, int nOut, const float *x, int nIn, const Matrix &w, size_t offset = 0);
+    struct Conv { int cin, cout; Matrix w /* [k][cin][cout] */; std::vector<float> b; };
+    struct Dir { Matrix wih /* [in][3H] */, whh /* [H][3H] */; std::vector<float> bih, bhh; };
     int steps_ = 0, kernel_ = 0, hidden_ = 0, layers_ = 0, pointer_ = 0;
     size_t params_ = 0;
     std::vector<Conv> convs_;
     std::vector<Dir> dirs_;   // layer-major: layer0 forward, layer0 reverse, layer1 forward, ...
-    std::vector<float> A_ /* [2H][P] */, Ab_, B_ /* [4][P] */, Bb_, w_, wb_, blankW_, blankB_;
+    Matrix A_ /* [2H][P] */;
+    std::vector<float> Ab_, B_ /* [4][P] */, Bb_, w_, wb_, blankW_, blankB_;
 };
 
 }

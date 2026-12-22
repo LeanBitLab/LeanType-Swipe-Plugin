@@ -10,9 +10,13 @@ add_library(jni_swipe SHARED
     jni_swipe.cpp
     ${ENGINE}/src/swipe_layout.cpp
     ${ENGINE}/src/swipe_net.cpp
+    ${ENGINE}/src/swipe_fp16.cpp
     ${ENGINE}/src/swipe_beam.cpp
     ${ENGINE}/src/swipe_geo.cpp
     ${ENGINE}/src/swipe_engine.cpp)
+
+# Used only after a CPU check at runtime.
+set_source_files_properties(${ENGINE}/src/swipe_fp16.cpp PROPERTIES COMPILE_OPTIONS -march=armv8.2-a+fp16)
 
 target_include_directories(jni_swipe PRIVATE ${ENGINE}/include)
 

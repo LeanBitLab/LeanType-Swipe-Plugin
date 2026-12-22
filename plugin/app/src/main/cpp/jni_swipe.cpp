@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 #include <jni.h>
-#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
@@ -29,16 +28,9 @@ SWIPE_FN(jlong, nativeCreate)(JNIEnv *env, jobject, jbyteArray modelPath, jintAr
     env->GetFloatArrayRegion(boxes, 0, 4 * n, b.data());
     std::vector<SwipeKey> keys;
     for (int i = 0; i < n; ++i) keys.push_back({char32_t(l[i]), b[4 * i], b[4 * i + 1], b[4 * i + 2], b[4 * i + 3]});
-    std::vector<std::pair<std::string, int>> list;
-    const std::string text = bytes(env, words);
-    for (size_t start = 0, end; (end = text.find('\n', start)) != std::string::npos; start = end + 1) {
-        const size_t tab = text.find('\t', start);
-        if (tab == std::string::npos || tab > end) continue;
-        list.emplace_back(text.substr(start, tab - start), std::atoi(text.c_str() + tab + 1));
-    }
     auto *engine = new SwipeEngine();
     engine->setLayout(SwipeLayout(std::move(keys)));
-    engine->setWords(list);
+    engine->setWords(bytes(env, words));
     // an empty model path means shape matching only (works for every language, no network)
     const std::string model = bytes(env, modelPath);
     if ((!model.empty() && !engine->loadModel(model)) || !engine->ready()) {
