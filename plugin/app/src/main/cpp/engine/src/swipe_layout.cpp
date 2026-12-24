@@ -45,6 +45,10 @@ char32_t lowerChar(char32_t c) {
         const bool pairUpperIsEven = c < 0x139 || (c >= 0x14A && c < 0x179);
         return (c & 1) == (pairUpperIsEven ? 0 : 1) ? c + 1 : c;
     }
+    if (c == 0x1A0 || c == 0x1AF) return c + 1;                              // o and u with horn
+    if (c >= 0x218 && c <= 0x21B) return c | 1;                              // s and t with comma below
+    if (c >= 0x1EA0 && c <= 0x1EF9) return c | 1;                            // Vietnamese
+    if (c == 0x490) return 0x491;                                            // Ukrainian ghe with upturn
     if (c == 0x386) return 0x3AC;
     if (c >= 0x388 && c <= 0x38A) return c + 37;
     if (c == 0x38C) return 0x3CC;
@@ -68,6 +72,9 @@ char32_t foldChar(char32_t c) {
     case 0xF9: case 0xFA: case 0xFB: case 0xFC: return 'u';
     case 0xFD: case 0xFF: return 'y';
     case 0xDF: return 's';
+    case 0x1A1: return 'o'; case 0x1B0: return 'u';
+    case 0x219: return 's'; case 0x21B: return 't';
+    case 0x491: return 0x433;                                                // Ukrainian ghe with upturn -> ghe
     case 0x3AC: return 0x3B1; case 0x3AD: return 0x3B5; case 0x3AE: return 0x3B7; case 0x3AF: case 0x3CA: case 0x390: return 0x3B9;
     case 0x3CC: return 0x3BF; case 0x3CD: case 0x3CB: case 0x3B0: return 0x3C5; case 0x3CE: return 0x3C9; case 0x3C2: return 0x3C3;
     case 0x451: return 0x435;                                                // Cyrillic yo -> ie
@@ -76,6 +83,8 @@ char32_t foldChar(char32_t c) {
     case 0x5DA: return 0x5DB; case 0x5DD: return 0x5DE; case 0x5DF: return 0x5E0; case 0x5E3: return 0x5E4; case 0x5E5: return 0x5E6;   // Hebrew final forms
     default: break;
     }
+    if (c >= 0x1EA0 && c <= 0x1EF9)                                          // Vietnamese, in blocks per base letter
+        return c <= 0x1EB7 ? 'a' : c <= 0x1EC7 ? 'e' : c <= 0x1ECB ? 'i' : c <= 0x1EE3 ? 'o' : c <= 0x1EF1 ? 'u' : 'y';
     if (c >= 0x100 && c <= 0x17F) {
         // Latin Extended-A letters -> base letter (a, c, d, e, g, h, i, j, k, l, n, o, r, s, t, u, w, y, z).
         static const char kBase[] =
