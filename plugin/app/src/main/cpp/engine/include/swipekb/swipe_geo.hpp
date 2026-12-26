@@ -52,7 +52,7 @@ struct GeoPrepared {
 
 class GeoDecoder {
 public:
-    // Both must outlive the decoder. Builds the (first key, last key) word index once.
+    // Both must outlive the decoder.
     GeoDecoder(const SwipeLexicon &lex, const SwipeLayout &layout);
     // Ranked words, best first; score = -(geometric cost), higher is better. Empty for an empty trace.
     std::vector<SwipeCandidate> decode(const std::vector<SwipePoint> &trace, float aspect, int topN, const GeoParams &p = {}) const;
@@ -65,7 +65,6 @@ public:
 private:
     const SwipeLexicon &lex_;
     const SwipeLayout &layout_;
-    std::vector<std::vector<uint32_t>> bucket_;   // words by first * keyCount + last
 };
 
 }
