@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <span>
 
 namespace swipekb {
 
@@ -69,14 +70,7 @@ float dtw(const Pt *u, const Pt *t, int n, int band, float radius, float abandon
 
 }
 
-GeoDecoder::GeoDecoder(const SwipeLexicon &lex, const SwipeLayout &layout) : lex_(lex), layout_(layout) {
-    const size_t K = layout.size();
-    bucket_.assign(K * K, {});
-    for (uint32_t w = 0; w < lex.wordCount(); ++w) {
-        const auto k = lex.keys(w);
-        if (!k.empty() && k.front() < K && k.back() < K) bucket_[size_t(k.front()) * K + k.back()].push_back(w);
-    }
-}
+GeoDecoder::GeoDecoder(const SwipeLexicon &lex, const SwipeLayout &layout) : lex_(lex), layout_(layout) {}
 
 std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &trace, float aspect, int topN, const GeoParams &p) const {
     std::vector<SwipeCandidate> result;
@@ -114,25 +108,37 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
     }
     std::vector<float> keyDist(K * K);
     for (size_t a = 0; a < K; ++a) for (size_t b = 0; b < K; ++b) keyDist[a * K + b] = dist(keyC[a].x - keyC[b].x, keyC[a].y - keyC[b].y);
-    struct Cand { float cheap; uint32_t word; };
+    struct Cand { float cheap; uint32_t word, keys, keyCount; };   // keys: offset into candKeys
     std::vector<Cand> cands;
+    std::vector<uint8_t> candKeys, path;
+    std::vector<uint8_t> mayEnd(K);
+    for (int b : lastKeys) mayEnd[b] = 1;
     const float freqWeight = lex_.flatFreq() ? 0.f : p.freqWeight;   // fake frequencies would rank junk words first
-    for (int a : firstKeys) for (int b : lastKeys) for (uint32_t w : bucket_[size_t(a) * K + b]) {
-        const auto k = lex_.keys(w);
-        float len = 0, cov = 0, worstMiss = 0;
-        for (size_t i = 0; i < k.size(); ++i) {
-            cov += miss[k[i]];
-            worstMiss = std::max(worstMiss, miss[k[i]]);
-            if (i) len += keyDist[size_t(k[i - 1]) * K + k[i]];
+    // Walks the words that start at a key near the first touch. Length and missed letters only grow along a branch, so
+    // a branch is left as soon as one of them is too large (exact).
+    const auto visit = [&](const auto &self, int32_t node, float len, float cov) -> void {
+        const uint8_t k = lex_.key(node);
+        if (miss[k] > p.maxMiss) return;   // a letter the finger never came near
+        if (!path.empty()) len += keyDist[size_t(path.back()) * K + k];
+        if (L > 1.f && !(len < p.lenHi * L + 1.5f)) return;
+        cov += miss[k];
+        path.push_back(k);
+        if (mayEnd[k] && lex_.wordBegin(node) < lex_.wordEnd(node) && !(L > 1.f && !(len > p.lenLo * L - 1.f))) {
+            for (uint32_t w = lex_.wordBegin(node); w < lex_.wordEnd(node); ++w)
+                cands.push_back({p.coverWeight * cov - freqWeight * float(lex_.freq(w)), w, uint32_t(candKeys.size()), uint32_t(path.size())});
+            candKeys.insert(candKeys.end(), path.begin(), path.end());
         }
-        if (worstMiss > p.maxMiss) continue;   // a letter the finger never came near
-        if (L > 1.f && !(len > p.lenLo * L - 1.f && len < p.lenHi * L + 1.5f)) continue;
-        cands.push_back({p.coverWeight * cov - freqWeight * float(lex_.freq(w)), w});
-    }
+        for (int32_t c = lex_.firstChild(node); c >= 0; c = lex_.nextSibling(c)) self(self, c, len, cov);
+        path.pop_back();
+    };
+    if (lex_.nodeCount() > 0)
+        for (int32_t c = lex_.firstChild(0); c >= 0; c = lex_.nextSibling(c))
+            if (std::find(firstKeys.begin(), firstKeys.end(), int(lex_.key(c))) != firstKeys.end()) visit(visit, c, 0.f, 0.f);
     if (cands.empty()) return result;
     // Cheapest terms first: the DTW can only add cost, so once the cheap part alone is worse than the current
     // topN-th best total, nothing later can enter (exact), and abandoned DTWs are skipped early.
-    std::sort(cands.begin(), cands.end(), [](const Cand &x, const Cand &y) { return x.cheap < y.cheap; });
+    std::sort(cands.begin(), cands.end(), [](const Cand &x, const Cand &y) {
+        return x.cheap != y.cheap ? x.cheap < y.cheap : x.word < y.word; });
     const float norm = float(2 * p.steps);
     std::vector<std::pair<float, uint32_t>> best;   // (total cost, word), sorted ascending, size <= topN
     std::vector<Pt> poly, T;
@@ -150,7 +156,7 @@ std::vector<SwipeCandidate> GeoDecoder::decode(const std::vector<SwipePoint> &tr
     for (const auto &c : cands) {
         float worst = best.size() >= size_t(topN) ? best.back().first : 1e30f;
         if (c.cheap >= worst) break;
-        const auto k = lex_.keys(c.word);
+        const std::span<const uint8_t> k(candKeys.data() + c.keys, c.keyCount);
         const float limit = worst >= 1e29f ? 1e30f : (worst - c.cheap) * norm;
         // Both ends of the template are the first and last key, and the DTW pays for both ends: exact, skips the rest.
         if (limit < 1e29f) {
@@ -214,10 +220,10 @@ GeoPrepared GeoDecoder::prepare(const std::vector<SwipePoint> &trace, float aspe
 float GeoDecoder::cost(const GeoPrepared &swipe, uint32_t word, float aspect, const GeoParams &p) const {
     if (!swipe.valid || word >= lex_.wordCount()) return 1e9f;
     const float u = layout_.unit();
-    const auto k = lex_.keys(word);
+    const auto k = layout_.wordKeys(lex_.text(word));
     std::vector<Pt> poly, T, U(swipe.path.size());
     float cov = 0, tl;
-    for (uint8_t kk : k) {
+    for (int kk : k) {
         poly.push_back({layout_.keys()[kk].cx * u, layout_.keys()[kk].cy * u * aspect});
         cov += swipe.miss[kk];
     }

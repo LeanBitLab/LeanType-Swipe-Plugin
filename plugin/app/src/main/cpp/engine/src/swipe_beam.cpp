@@ -24,7 +24,7 @@ inline float lae(float a, float b) {   // log(exp(a)+exp(b))
 void SwipeLexicon::add(std::string_view word, int freq, const SwipeLayout &layout) {
     int raw = 0;
     const auto k = layout.wordKeys(word, &raw);
-    if (k.empty() || k.size() > 40 || layout.size() > 255) return;
+    if (k.empty() || k.size() > 40 || word.size() > 255 || layout.size() > 255) return;
     Pending p;
     p.keys = uint32_t(pendingText_.size());
     pendingText_.append(k.begin(), k.end());
@@ -65,7 +65,8 @@ void SwipeLexicon::finish() {
         if (a.freq != b.freq) return a.freq > b.freq;
         return part(a.text, a.end) < part(b.text, b.end);
     });
-    words_.clear(); nodes_.clear(); texts_.clear(); keys_.clear();
+    blocks_.clear(); freqs_.clear(); nodes_.clear(); texts_.clear(); nodeKey_.assign(1, 0); nodeFreq_.assign(1, 0);
+    std::string_view prevText;
     nodes_.emplace_back();   // root
     {   // frequencies of the words that have one; more than 5% at 200+ or a median above 128 is not a word count
         std::vector<int> f;
@@ -89,33 +90,49 @@ void SwipeLexicon::finish() {
         path.resize(shared + 1); lastChild.resize(shared + 1);
         for (size_t d = shared; d < keys.size(); ++d) {
             const int32_t id = int32_t(nodes_.size());
-            Node n; n.key = uint8_t(keys[d]); n.wordBegin = uint32_t(words_.size());
-            nodes_.push_back(n);
-            if (lastChild.back() < 0) nodes_[path.back()].hasChild = true; else nodes_[lastChild.back()].nextSibling = id;
+            Node n; n.wordBegin = uint32_t(freqs_.size());
+            nodes_.push_back(n); nodeKey_.push_back(uint8_t(keys[d])); nodeFreq_.push_back(0);
+            if (lastChild.back() < 0) nodes_[path.back()].hasChild = true; else nodes_[lastChild.back()].next = uint32_t(id);
             lastChild.back() = id;
             path.push_back(id); lastChild.push_back(-1);
         }
-        words_.push_back({uint32_t(texts_.size()), uint32_t(keys_.size()), p.freq});
-        texts_ += part(p.text, p.end);
-        keys_.insert(keys_.end(), keys.begin(), keys.end());
+        const std::string_view text = part(p.text, p.end);
+        size_t same = 0;
+        if (freqs_.size() % kBlock == 0) blocks_.push_back(uint32_t(texts_.size()));
+        else while (same < 255 && same < text.size() && same < prevText.size() && text[same] == prevText[same]) ++same;
+        texts_ += char(same); texts_ += char(text.size() - same); texts_ += text.substr(same);
+        prevText = text;
+        freqs_.push_back(p.freq);
         // bestFreq for all nodes on this path (words are visited in key order, any order within a node is fine here).
-        for (int32_t id : path) nodes_[id].bestFreq = std::max(nodes_[id].bestFreq, p.freq);
+        for (int32_t id : path) nodeFreq_[id] = std::max(nodeFreq_[id], p.freq);
     }
     // Words at a node are sorted by raw key string then frequency; the search wants the best prior first, which it
     // computes itself, so no re-sort is needed. Pending data is no longer needed.
     std::vector<Pending>().swap(pending_);
     std::string().swap(pendingText_);
-    Node end; end.wordBegin = uint32_t(words_.size());
+    Node end; end.wordBegin = uint32_t(freqs_.size());
     nodes_.push_back(end);
-    words_.push_back({uint32_t(texts_.size()), uint32_t(keys_.size()), 0});
-    nodes_.shrink_to_fit(); words_.shrink_to_fit(); texts_.shrink_to_fit(); keys_.shrink_to_fit();
+    nodes_.shrink_to_fit(); blocks_.shrink_to_fit(); texts_.shrink_to_fit();
+    freqs_.shrink_to_fit(); nodeKey_.shrink_to_fit(); nodeFreq_.shrink_to_fit();
+}
+
+std::string SwipeLexicon::text(uint32_t w) const {
+    std::string out;
+    size_t at = blocks_[w / kBlock];
+    for (uint32_t i = w - w % kBlock; i <= w; ++i) {
+        const size_t same = uint8_t(texts_[at]), rest = uint8_t(texts_[at + 1]);
+        out.resize(same);
+        out.append(texts_, at + 2, rest);
+        at += 2 + rest;
+    }
+    return out;
 }
 
 int32_t SwipeLexicon::find(const std::vector<int> &keys) const {
     int32_t cur = 0;
     for (int k : keys) {
         int32_t c = firstChild(cur);
-        while (c >= 0 && nodes_[c].key != k) c = nodes_[c].nextSibling;
+        while (c >= 0 && key(c) != k) c = nextSibling(c);
         if (c < 0) return -1;
         cur = c;
     }
@@ -139,16 +156,15 @@ std::vector<SwipeCandidate> SwipeBeamSearch::decode(const float *lp, int steps, 
     for (uint32_t w : hints) {
         if (w >= lex_.wordCount()) continue;
         int32_t cur = 0;
-        for (uint8_t k : lex_.keys(w)) {
+        while (w >= lex_.wordEnd(cur)) {   // the word is below: in the last child that starts at or before it
             int32_t c = lex_.firstChild(cur);
-            while (c >= 0 && lex_.node(c).key != k) c = lex_.node(c).nextSibling;
-            if (c < 0) break;
+            for (int32_t n = lex_.nextSibling(c); n >= 0 && lex_.wordBegin(n) <= w; n = lex_.nextSibling(n)) c = n;
             cur = c;
             bonusStamp_[cur] = hintGen; bonus_[cur] = p.hintBonus;
         }
     }
     auto look = [&](int32_t n) {
-        float v = p.lookahead * lex_.node(n).bestFreq;
+        float v = p.lookahead * lex_.bestFreq(n);
         if (!hints.empty() && bonusStamp_[n] == hintGen) v += bonus_[n];
         return v;
     };
@@ -176,11 +192,11 @@ std::vector<SwipeCandidate> SwipeBeamSearch::decode(const float *lp, int steps, 
             Beam &same = touch(b.node);
             same.pb = lae(same.pb, tot + row[0]);                       // blank: stay on this prefix
             if (b.node != 0) {
-                const float stay = b.pnb + row[1 + lex_.node(b.node).key];   // same key held over several steps
+                const float stay = b.pnb + row[1 + lex_.key(b.node)];   // same key held over several steps
                 touch(b.node).pnb = lae(touch(b.node).pnb, stay);
             }
-            for (int32_t c = lex_.firstChild(b.node); c >= 0; c = lex_.node(c).nextSibling) {
-                const int k = lex_.node(c).key;
+            for (int32_t c = lex_.firstChild(b.node); c >= 0; c = lex_.nextSibling(c)) {
+                const int k = lex_.key(c);
                 if (!allowed[k]) continue;
                 Beam &nb = touch(c);
                 nb.pnb = lae(nb.pnb, tot + row[1 + k]);
@@ -199,9 +215,8 @@ std::vector<SwipeCandidate> SwipeBeamSearch::decode(const float *lp, int steps, 
     }
     // Finished words: key-sequence probability plus the word prior.
     for (const Beam &b : beams) {
-        const auto &n = lex_.node(b.node);
         const float ctc = lae(b.pb, b.pnb);
-        for (uint32_t w = n.wordBegin; w < lex_.wordEnd(b.node); ++w) {
+        for (uint32_t w = lex_.wordBegin(b.node); w < lex_.wordEnd(b.node); ++w) {
             const float pr = prior ? prior(w) : p.freqWeight * lex_.freq(w);
             result.push_back({w, ctc + pr, ctc});
         }

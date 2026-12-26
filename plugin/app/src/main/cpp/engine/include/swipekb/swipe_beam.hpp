@@ -31,20 +31,20 @@ public:
     size_t loadTsv(const std::string &path, const SwipeLayout &layout);
     void finish();
 
-    size_t wordCount() const { return words_.empty() ? 0 : words_.size() - 1; }
-    std::string text(uint32_t w) const { return texts_.substr(words_[w].text, words_[w + 1].text - words_[w].text); }
-    int freq(uint32_t w) const { return words_[w].freq; }
-    std::span<const uint8_t> keys(uint32_t w) const { return {keys_.data() + words_[w].keys, keys_.data() + words_[w + 1].keys}; }
+    size_t wordCount() const { return freqs_.size(); }
+    std::string text(uint32_t w) const;
+    int freq(uint32_t w) const { return freqs_[w]; }
     size_t nodeCount() const { return nodes_.empty() ? 0 : nodes_.size() - 1; }
 
     struct Node {
-        int32_t nextSibling = -1;
+        uint32_t next : 31 = 0;    // next sibling, 0 = none
+        uint32_t hasChild : 1 = 0; // the first child is the next node: nodes are stored in depth-first order
         uint32_t wordBegin = 0;    // words ending exactly here: up to the next node's wordBegin (best frequency first)
-        uint8_t key = 0;           // key that leads into this node
-        uint8_t bestFreq = 0;      // best frequency of any word at or below this node
-        bool hasChild = false;     // the first child is the next node: nodes are stored in depth-first order
     };
-    const Node &node(int32_t i) const { return nodes_[i]; }
+    uint8_t key(int32_t i) const { return nodeKey_[i]; }            // key that leads into this node
+    uint8_t bestFreq(int32_t i) const { return nodeFreq_[i]; }      // best frequency of any word at or below this node
+    uint32_t wordBegin(int32_t i) const { return nodes_[i].wordBegin; }
+    int32_t nextSibling(int32_t i) const { return nodes_[i].next ? int32_t(nodes_[i].next) : -1; }
     int32_t firstChild(int32_t i) const { return nodes_[i].hasChild ? i + 1 : -1; }
     uint32_t wordEnd(int32_t i) const { return nodes_[i + 1].wordBegin; }
     // Words in trie order, so a node's words are the contiguous range [wordBegin, wordEnd).
@@ -59,10 +59,10 @@ private:
     bool flatFreq_ = false;
     // Large word lists have over a million words, so a word is offsets into shared buffers and has no heap blocks of
     // its own. Both lists end with one extra entry that marks the end of the last word or node.
-    struct Word { uint32_t text, keys; uint8_t freq; };
-    std::vector<Word> words_;
-    std::string texts_;
-    std::vector<uint8_t> keys_;
+    static constexpr uint32_t kBlock = 16;   // each block starts with a whole word; the others drop what they share with the one before
+    std::vector<uint32_t> blocks_;           // where each block starts in texts_
+    std::string texts_;                      // per word: shared length, rest length, rest
+    std::vector<uint8_t> freqs_, nodeKey_, nodeFreq_;
     std::vector<Node> nodes_;
     struct Pending { uint32_t keys, lower, text, end; uint8_t freq; };   // offsets of the three parts in pendingText_
     std::vector<Pending> pending_;
